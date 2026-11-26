@@ -3,6 +3,10 @@
  * Detachment is an explicit surrogate, not a calibrated stem-fracture model.
  */
 #include <algorithm>
+#include <array>
+#include <gz/sim/Joint.hh>
+#include <gz/sim/components/ContactSensorData.hh>
+#include <gz/sim/components/ParentEntity.hh>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -50,6 +54,86 @@ class OrchardSystem : public System, public ISystemConfigure, public ISystemPreU
     std::string ack, error;
     math::Pose3d offset{.00152937072616,-.0000956811660029,.195355912714,
                         3.14159265359,2.0650148258e-13,1.57046745796};
+    struct Jaw
+    {
+        Entity joint{kNullEntity};
+        std::vector<Entity> collisions;
+    };
+    std::array<Jaw, 2> jaws;
+    bool fingerMode{false}, closing{false};
+    int target{-1};
+    double forceLimit{3}, speed{.025}, gain{120}, halfOpen{.026};
+    double contactTime{0}, lostTime{0};
+
+    bool ResolveJaws(EntityComponentManager &ecm)
+    {
+        const Model model(ecm.EntityByComponents(components::Model(), components::Name("pieas_arm")));
+        const std::array<std::string, 2> names{"rg2_left", "rg2_right"};
+        for (size_t i=0; i<jaws.size(); ++i)
+        {
+            auto &jaw=jaws[i];
+            if (jaw.joint!=kNullEntity) continue;
+            const Entity joint=model.JointByName(ecm,names[i]+"_joint");
+            const Entity link=model.LinkByName(ecm,names[i]);
+            if (joint==kNullEntity || link==kNullEntity) return false;
+            jaw.collisions=Link(link).Collisions(ecm);
+            if (jaw.collisions.empty()) return false;
+            jaw.joint=joint;
+            Joint(joint).EnablePositionCheck(ecm);
+            Joint(joint).EnableVelocityCheck(ecm);
+            for (auto id:jaw.collisions)
+                if (!ecm.Component<components::ContactSensorData>(id))
+                    ecm.CreateComponent(id, components::ContactSensorData());
+        }
+        return true;
+    }
+
+    bool Touches(const Jaw &jaw, Entity fruit, EntityComponentManager &ecm)
+    {
+        for (auto id:jaw.collisions)
+        {
+            auto data=ecm.Component<components::ContactSensorData>(id);
+            if (!data) continue;
+            for (const auto &pair:data->Data().contact())
+            {
+                for (const auto *body:{&pair.collision1(), &pair.collision2()})
+                {
+                    auto parent=ecm.Component<components::ParentEntity>(entityFromMsg(ecm,*body));
+                    if (parent && parent->Data()==fruit) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    void DriveJaws(EntityComponentManager &ecm, double dt)
+    {
+        for (auto &jaw:jaws)
+        {
+            Joint joint(jaw.joint);
+            const auto q=joint.Position(ecm), v=joint.Velocity(ecm);
+            if (!q || !v || q->empty() || v->empty()) continue;
+            const double goal=closing ? halfOpen-.0005 : 0.;
+            const double desired=std::clamp(12*(goal-q->front()),-speed,speed);
+            joint.SetForce(ecm,{std::clamp(gain*(desired-v->front()),-forceLimit,forceLimit)});
+        }
+        if (target<0) return;
+        auto &fruit=fruits[target];
+        const bool pinched=Touches(jaws[0],fruit.link,ecm) && Touches(jaws[1],fruit.link,ecm);
+        contactTime=pinched ? contactTime+dt : 0;
+        if (held<0 && contactTime>=.03)
+        {
+            ecm.RequestRemoveEntity(fruit.stem);
+            fruit.stem=kNullEntity;
+            fruit.picked=true;
+            held=target;
+        }
+        if (held>=0)
+        {
+            lostTime=pinched ? 0 : lostTime+dt;
+            if (lostTime>.08) { released=held; held=-1; target=-1; }
+        }
+    }
     void OnCommand(const msgs::StringMsg &m)
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -142,13 +226,15 @@ class OrchardSystem : public System, public ISystemConfigure, public ISystemPreU
         const auto id=m.substr(0,split),cmd=m.substr(split+1);
         if (ack==id) return;
         ack=id;error.clear();
-        if (cmd=="stop") return;
+        if (cmd=="stop") { if (held<0) {target=-1; closing=false;} return; }
         if (resetFault || Damaged()) { error="tree_contact_or_reset_requires_restart";return; }
         if (!Alive()) { error="heartbeat_missing";return; }
         if (cmd=="release")
         {
             if (held<0) { error="nothing_attached";return; }
-            ecm.RequestRemoveEntity(grip);grip=kNullEntity;released=held;held=-1;return;
+            if (fingerMode) { closing=false; target=-1; }
+            else { ecm.RequestRemoveEntity(grip); grip=kNullEntity; }
+            released=held; held=-1; return;
         }
         if (cmd!="grip" || held>=0) { error="invalid_grip_command";return; }
         auto pose=worldPose(tool,ecm)*offset;
@@ -161,11 +247,16 @@ class OrchardSystem : public System, public ISystemConfigure, public ISystemPreU
         for (int i=0;i<count;++i)
         {
             if (fruits[i].picked) continue;
-            auto delta=pose.Pos()-(worldPose(fruits[i].link,ecm).Pos()+math::Vector3d(0,0,radius));
+            auto delta=pose.Pos()-(worldPose(fruits[i].link,ecm).Pos()+math::Vector3d(0,0,fingerMode ? 0. : radius));
             if (std::hypot(delta.X(),delta.Y())<.006 && std::abs(delta.Z())<.005 && delta.Length()<nearest)
             { chosen=i;nearest=delta.Length(); }
         }
         if (chosen<0) { error="no_fruit_at_measured_tool_pose";return; }
+        if (fingerMode)
+        {
+            target=chosen; closing=true; contactTime=lostTime=0;
+            return;
+        }
         auto &f=fruits[chosen];
         // Stem removal and attachment preserve the simulated pose and mass.
         ecm.RequestRemoveEntity(f.stem);f.stem=kNullEntity;
@@ -176,6 +267,14 @@ public:
     void Configure(const Entity &,const std::shared_ptr<const sdf::Element> &sdf,
                    EntityComponentManager &,EventManager &) override
     {
+        fingerMode=sdf->Get<std::string>("gripper")=="finger";
+        if (fingerMode)
+        {
+            forceLimit=sdf->Get<double>("force_limit_n");
+            speed=sdf->Get<double>("speed_m_s");
+            halfOpen=sdf->Get<double>("half_open_m");
+            gain=sdf->Get<double>("velocity_gain_ns_m");
+        }
         count=sdf->Get<int>("fruit_count");radius=sdf->Get<double>("fruit_radius");fruits.resize(count);
         node.Subscribe("/orchard/command",&OrchardSystem::OnCommand,this);
         node.Subscribe("/orchard/heartbeat",&OrchardSystem::OnHeartbeat,this);
@@ -187,20 +286,28 @@ public:
         if (grip!=kNullEntity) ecm.RequestRemoveEntity(grip);
         for (auto &f:fruits) if(f.stem!=kNullEntity) ecm.RequestRemoveEntity(f.stem);
         fruits.assign(count,Fruit{});tool=branch=grip=kNullEntity;held=released=-1;
+        jaws={}; closing=false; target=-1; contactTime=lostTime=0;
         lastPublish=-1;resetFault=true;error="world_reset_restart_required";
         std::lock_guard<std::mutex> lock(mutex);commands.clear();contactEntities.clear();heartbeat={};
     }
     void PreUpdate(const UpdateInfo &info,EntityComponentManager &ecm) override
     {
         if (info.paused || !Resolve(ecm)) return;
+        if (fingerMode && !ResolveJaws(ecm)) return;
         CheckContacts(ecm);
         std::deque<std::string> pending;
         { std::lock_guard<std::mutex> lock(mutex);pending.swap(commands); }
         for (const auto &m:pending) Process(m,ecm);
+        if (fingerMode)
+        {
+            if (held<0 && (resetFault || Damaged() || !Alive())) { target=-1; closing=false; }
+            DriveJaws(ecm,std::chrono::duration<double>(info.dt).count());
+        }
         double now=std::chrono::duration<double>(info.simTime).count();
         if (now-lastPublish<.05) return;
         lastPublish=now;
         std::ostringstream s;s<<std::setprecision(10)<<"{\"sim_time\":"<<now
+            <<",\"gripper\":\"" << (fingerMode ? "finger" : "suction") << "\""
             <<",\"running\":false,\"at_station\":true,\"held\":"<<(held>=0?"true":"false")
             <<",\"removed\":"<<std::count_if(fruits.begin(),fruits.end(),[](const Fruit &f){return f.picked;})
             <<",\"tree_contact\":"<<(Damaged()?"true":"false")

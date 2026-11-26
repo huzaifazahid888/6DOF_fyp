@@ -42,7 +42,7 @@ def sphere(world,name,xyz,radius,colour):
     return model
 
 
-def build_world(c):
+def build_world(c, tool='suction'):
     root=ET.Element('sdf',version='1.9');world=ET.SubElement(root,'world',name='lab')
     physics=ET.SubElement(world,'physics',name='physics',type='ignored')
     text(physics,'max_step_size',.001);text(physics,'real_time_factor',1)
@@ -58,11 +58,28 @@ def build_world(c):
     for row in [1.,1.7]:
         for x in [-1.2,-.4,.4,1.2]:
             make_model(world,f'row_{row}_{x}',[x,row,.35],'cylinder',[.045,.7],[.3,.18,.08])
-            for j in range(3):
-                m=make_model(world,f'canopy_{row}_{x}_{j}',[x+(j-1)*.13,row,.70+(j%2)*.1],
-                             'cylinder',[.22,.28],[.12,.31,.055])
-                for geom in m.findall('./link/*/geometry'):
-                    geom.clear();text(ET.SubElement(geom,'sphere'),'radius',.24)
+            # Off-row crowns are visual only. All picking obstacles come from boxes().
+            tree = world.findall('model')[-1].find('link')
+            rng = np.random.default_rng(int((row+2*x+5)*1000)+c['seed'])
+            for j in range(8):
+                angle = j*2.4
+                bx, by = .14*math.cos(angle), .14*math.sin(angle)
+                z = .16 + .044*j
+                def detail(name, pose, kind, dimensions, colour):
+                    visual = ET.SubElement(tree, 'visual', name=f'{name}_{j}')
+                    text(visual,'pose',' '.join(map(str,pose)))
+                    geom=ET.SubElement(ET.SubElement(visual,'geometry'),kind)
+                    for tag,value in dimensions.items():
+                        text(geom,tag,value)
+                    material=ET.SubElement(visual,'material')
+                    for tag in ('ambient','diffuse'):
+                        text(material,tag,colour)
+                detail('bough',[bx/2,by/2,z,0,.85,angle],'cylinder',
+                       {'radius':.012,'length':.21},'.26 .15 .07 1')
+                detail('leaves',[bx,by,z+.09,0,-.2,angle],'ellipsoid',
+                       {'radii':'.16 .105 .090'},f'.09 {rng.uniform(.22,.38)} .055 1')
+                detail('apple',[bx*1.5,by*1.5,z+.04,0,0,0],'sphere',
+                       {'radius':.021},'.65 .08 .035 1')
     for name,xyz,size,colour in boxes(c):
         model=make_model(world,name,xyz,'box',size,colour)
         if name=='canopy_guard':model.find('link').remove(model.find('./link/visual'))
@@ -95,6 +112,10 @@ def build_world(c):
         mat=ET.SubElement(vis,'material')
         for tag in ['ambient','diffuse']:text(mat,tag,'.3 .16 .05 1')
     plugin=ET.SubElement(world,'plugin',filename='pieas_orchard_system',name='pieas::OrchardSystem')
+    text(plugin, 'gripper', tool)
+    for name, value in c.get('fingers', {}).items():
+        text(plugin, name, value)
+    text(world, 'gravity', '0 0 -9.81')
     text(plugin,'fruit_count',len(c['fruits']));text(plugin,'fruit_radius',c['fruit_radius'])
     return ET.tostring(root,encoding='unicode')
 
@@ -120,8 +141,14 @@ def sensor_xml(key,c):
     return sensor
 
 
-def robot_description(source,c):
-    root=ET.fromstring(robot_variant(source))
+def robot_description(source,c,tool='suction',directory=None,inertials=None):
+    if tool == 'finger':
+        from .fingers import finger_model
+        root = finger_model(source, directory, c['fingers'], inertials)
+    elif tool == 'suction':
+        root = ET.fromstring(robot_variant(source))
+    else:
+        raise ValueError(f'Unknown orchard gripper: {tool}')
     base=root.find("link[@name='base_link']")
     # Visible base-mounted mast: fixed to the robot, not to the moving wrist.
     for name,xyz,size in [('mast',[-.22,.19,.39],[.015,.015,.78]),

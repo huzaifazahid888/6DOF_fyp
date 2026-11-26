@@ -46,3 +46,10 @@ motion:
   branch_margin: 0.004
   max_drop_height: 0.08
 
+# Effective parallel slides for the original finger visuals. Simulation assumptions.
+fingers:
+  half_open_m: 0.026
+  force_limit_n: 3.0
+  speed_m_s: 0.025
+  velocity_gain_ns_m: 120
+  pad_friction: 0.8
