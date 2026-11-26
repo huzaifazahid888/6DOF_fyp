@@ -29,3 +29,16 @@ def test_static_effort_and_rank_loss():
     sigma, effort=task_metrics(vertical_slide,np.zeros(6),.025)
     assert sigma == 0.
     np.testing.assert_allclose(effort,[.24525,0,0,0,0,0])
+
+
+def test_finger_tcp_at_fruit_centres_and_basket_release(tmp_path):
+    from pieas_sorting.kinematics import Kinematics
+    model = robot_description(SOURCE, CONFIG, 'finger', tmp_path, ROOT/'config/rg2_inertials.xml')
+    solver = Kinematics(model, CONFIG['motion']['rail_limit'])
+    targets = [fruit['xyz'] for fruit in CONFIG['fruits']]
+    release_z = CONFIG['motion']['release_top_z'] - CONFIG['fruit_radius']
+    targets += [[x-.028, y, release_z] for x, y, _ in CONFIG['bins'].values()]
+    q = np.zeros(6)
+    for target in targets:
+        q = next(solver.candidates(target, q))
+        assert np.linalg.norm(solver.forward(q)[:3, 3]-target) < .001

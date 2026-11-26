@@ -21,6 +21,16 @@ For inspection, omit `start_harvest:=true`. The manual harvest executable reads 
 
 Arm joint axes, masses, inertias and position, speed and effort limits come from the loaded pieas_control.urdf.in. Joint 1 is linear (metres, m/s, newtons). Joints 2–6 are rotary (radians, rad/s, newton-metres). The existing position trajectory controller drives these axes. The finger motor parameters live in orchard.yaml. Each slide has a 3 N force cap, a 25 mm/s speed target and viscous damping. These are experiment parameters. A physical motor model needs motor constants, gear ratio, efficiency, current limits and measured friction. No motor current or fruit tissue damage can be inferred from these settings alone.
 
+The FYP hardware uses encoder feedback, an IBT-2 driver and a local STM32 position loop for each DC axis. The simulation currently has these mechanical joint-side limits in the original URDF:
+
+| Axis | Joint speed limit | Joint effort limit |
+|---|---:|---:|
+| Rail, joint 1 | 0.15 m/s | 50 N |
+| Rotary joints 2 to 5 | 1.0 rad/s | 10 Nm |
+| Wrist, joint 6 | 1.0 rad/s | 2.5 Nm |
+
+The orchard constrains rail travel to ±0.16 m within the model's ±0.50 m limit. To compare a measured rotary joint load with a motor datasheet, divide output torque by gear ratio and transmission efficiency. For a screw-driven slide, multiply linear force by screw lead in metres per revolution and divide by 2π and efficiency to obtain screw torque. Document the actual drive type and ratio before using this calculation for the rail.
+
 Gazebo integrates rigid-body gravity at 9.81 m/s², fruit inertia, contact and friction. A 25 g apple weighs about 0.245 N. Two opposing pads must together supply at least that much upward friction during a stationary hold. Acceleration increases the load. A simulator material coefficient is an input assumption that needs bench measurement.
 
 For each trajectory, dynamics.py differentiates the active tool FK at the planned joint samples. The orchard task constrains XYZ and the direction of the tool axis, leaving wrist yaw free. The scaled Jacobian has five independent task directions. Translational output and rail input are normalized with a 0.20 m reference length. A fifth singular value approaching zero indicates loss of authority in a required task direction. The logged minimum is a diagnostic across the returned points. The existing IK, scene collision and joint-limit checks still govern execution.

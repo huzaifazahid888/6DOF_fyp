@@ -1,6 +1,7 @@
 name: Orchard Jazzy integration
 on:
   push:
+    branches: [main]
     paths: ['robotics_lab/src/pieas_orchard/**', '.github/workflows/orchard.yml']
   pull_request:
     paths: ['robotics_lab/src/pieas_orchard/**', '.github/workflows/orchard.yml']

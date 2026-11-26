@@ -83,6 +83,17 @@ def build_world(c, tool='suction'):
                        {'radius':.021},'.65 .08 .035 1')
     for name,xyz,size,colour in boxes(c):
         model=make_model(world,name,xyz,'box',size,colour)
+        # Woody members render as round branches inside their conservative collision boxes.
+        if name.startswith(('tree_', 'twig_')):
+            visual = model.find('./link/visual')
+            geom = visual.find('geometry')
+            geom.clear()
+            cylinder = ET.SubElement(geom, 'cylinder')
+            axis = int(np.argmax(size))
+            text(cylinder, 'length', size[axis])
+            text(cylinder, 'radius', min(size)/2)
+            rotation = ['0 1.57079632679 0', '1.57079632679 0 0', '0 0 0'][axis]
+            text(visual, 'pose', '0 0 0 '+rotation)
         if name=='canopy_guard':model.find('link').remove(model.find('./link/visual'))
         if name.startswith(('tree_','twig_','leaf_','canopy_')):
             sensor=ET.SubElement(model.find('link'),'sensor',name='contact',type='contact')
@@ -94,6 +105,9 @@ def build_world(c, tool='suction'):
     for i in range(70):
         xyz=[rng.uniform(.45,.54),rng.uniform(-.14,.14),rng.uniform(.17,.35)]
         m=make_model(world,f'foliage_{i}',xyz,'box',[.028,.013,.001],[.08,.30+.12*rng.random(),.045])
+        geom = m.find('./link/visual/geometry')
+        geom.clear()
+        text(ET.SubElement(geom,'ellipsoid'), 'radii', '.014 .0065 .0006')
         m.find('pose').text=' '.join(map(str,xyz+[rng.uniform(-.6,.6),rng.uniform(-.6,.6),rng.uniform(-math.pi,math.pi)]))
     for i,f in enumerate(c['fruits']):
         colour=[.82,.055,.025] if f['appearance']!='unripe' else [.65,.82,.06]
