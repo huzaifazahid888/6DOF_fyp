@@ -28,6 +28,7 @@ from scipy.spatial.transform import Rotation
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import Bool,String
 from pieas_sorting.kinematics import Kinematics,JOINTS,canonical_positions
+from .fingers import trellis_candidates
 from .dynamics import task_metrics
 from .world import load_config,boxes
 from .motion import StationaryWindow,rank_configurations
@@ -186,7 +187,10 @@ class Harvester(ToolSequence):
         chosen=None
         # IK only answers where the joints should end. Each candidate must also
         # pass MoveIt's collision check, including the carried object when held.
-        candidates=rank_configurations(list(self.kinematics.candidates(xyz,q)),q,
+        at_tree = label in ('APPROACH_FRUIT', 'DESCEND_TO_FRUIT', 'EXTRACT_FROM_FOLIAGE', 'LIFT_CLEAR')
+        solutions = (trellis_candidates(self.kinematics, xyz, q) if self.fingers and at_tree
+                     else self.kinematics.candidates(xyz,q))
+        candidates=rank_configurations(list(solutions),q,
             [i for i,name in enumerate(JOINTS) if name in self.kinematics.continuous])
         for solution in candidates:
             sample=copy.deepcopy(start)
@@ -350,7 +354,7 @@ class Harvester(ToolSequence):
             self.corridor=(pickup,approach)
             self.move(pickup,'DESCEND_TO_FRUIT')
             self.phase_to('DETACH_STEM_AND_GRIP');self.command('grip')
-            self.spin_until(lambda:self.machine['held'],3,'attachment acknowledgement')
+            self.spin_until(lambda:self.machine['held'],15 if self.fingers else 3,'attachment acknowledgement')
             self.expect_payload=True;self.attach_scene(obj)
             # Pull toward the open side before lifting the larger fruit past
             # the overhanging leaf. Both segments retain payload collision checks.
@@ -371,7 +375,7 @@ class Harvester(ToolSequence):
             self.move(release,'LOWER_TO_BASKET')
             self.command('release');self.expect_payload=False
             if self.fingers:
-                self.spin_until(lambda: self.machine['jaws_open'], 5, 'open fingers before retracting')
+                self.spin_until(lambda: self.machine['jaws_open'], 15, 'open fingers before retracting')
             centre=[bx,by,release[2]-tcp_above_centre]
             detached=AttachedCollisionObject(link_name='rg2_link')
             detached.object.id=obj.id;detached.object.operation=CollisionObject.REMOVE

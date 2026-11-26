@@ -78,3 +78,26 @@ def finger_model(source, directory, config, inertials):
         for field in ('position', 'velocity'):
             ET.SubElement(state, 'state_interface', name=field)
     return root
+
+
+def trellis_candidates(solver, xyz, current):
+    """Keep the two open jaws on opposite sides along the row (world Y)."""
+    import numpy as np
+    from scipy.optimize import least_squares
+
+    # tool0 is fixed to the palm. The jaw slides along the palm X axis.
+    tcp_to_palm = np.linalg.inv(solver.chain[-1][2])
+    def residual(q):
+        tcp = solver.forward(q)
+        jaw_x = (tcp @ tcp_to_palm)[0, 0]
+        return np.r_[tcp[:3, 3]-xyz, .15*(tcp[:3, 2]-[0, 0, 1]), .15*jaw_x]
+
+    rng = np.random.default_rng(42)
+    seeds = [np.clip(current, solver.lower, solver.upper)]
+    seeds.extend(rng.uniform(solver.lower, solver.upper) for _ in range(10))
+    for seed in seeds:
+        result = least_squares(residual, seed, bounds=(solver.lower, solver.upper),
+                               max_nfev=100)
+        error = residual(result.x)
+        if np.linalg.norm(error[:3]) < .0008 and np.linalg.norm(error[3:]) < .005:
+            yield result.x

@@ -42,3 +42,16 @@ def test_finger_tcp_at_fruit_centres_and_basket_release(tmp_path):
     for target in targets:
         q = next(solver.candidates(target, q))
         assert np.linalg.norm(solver.forward(q)[:3, 3]-target) < .001
+
+
+def test_opening_direction_at_tree(tmp_path):
+    from pieas_sorting.kinematics import Kinematics
+    from pieas_orchard.fingers import trellis_candidates
+    model = robot_description(SOURCE, CONFIG, 'finger', tmp_path, ROOT/'config/rg2_inertials.xml')
+    solver = Kinematics(model, CONFIG['motion']['rail_limit'])
+    tcp_to_palm = np.linalg.inv(solver.chain[-1][2])
+    for fruit in CONFIG['fruits']:
+        q = next(trellis_candidates(solver,fruit['xyz'],np.zeros(6)))
+        tcp = solver.forward(q)
+        assert np.linalg.norm(tcp[:3,3]-fruit['xyz']) < .0008
+        assert abs((tcp @ tcp_to_palm)[1,0]) > .99

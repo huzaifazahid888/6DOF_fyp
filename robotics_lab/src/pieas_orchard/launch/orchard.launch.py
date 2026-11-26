@@ -83,5 +83,5 @@ def build_launch(context):
              Node(package='rviz2',executable='rviz2',arguments=['-d',str(directory/'orchard.rviz')],parameters=[common],condition=IfCondition(LaunchConfiguration('rviz'))),
              Node(package='pieas_orchard',executable='harvest',parameters=[params,{'execute':True}],output='screen',condition=IfCondition(LaunchConfiguration('start_harvest')))]
     for controller in ['joint_state_broadcaster','arm_controller']:
-        actions.append(Node(package='controller_manager',executable='spawner',arguments=[controller,'--controller-manager-timeout','120'],output='screen'))
+        actions.append(Node(package='controller_manager',executable='spawner',arguments=[controller,'--controller-manager-timeout','120','--switch-timeout','60','--service-call-timeout','90'],output='screen'))
     return actions
