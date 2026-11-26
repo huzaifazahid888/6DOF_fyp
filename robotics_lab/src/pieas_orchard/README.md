@@ -6,7 +6,7 @@ I am extending the arm from conveyor sorting to fruit harvesting. This separate 
 
 This is a scaled simulation workcell. The apples are 32 mm in diameter, branches are rigid, and suction/stem detachment uses checked physics joints. It is not a full-size orchard deployment or a validated model of fruit bruising and branch fracture.
 
-The configured three-fruit batch has passed the automated Jazzy/Gazebo integration test and a subsequent local run. Each fruit reached its matching basket. [Validation results](docs/VALIDATION.md) describe the tested scenario and its limits.
+The original suction three-fruit batch has passed the automated Jazzy/Gazebo integration test and a subsequent local run. Each fruit reached its matching basket. [Validation results](docs/VALIDATION.md) describe the tested scenario and its limits.
 
 ## Current implementation
 
@@ -14,7 +14,7 @@ RGB and depth come from a camera on a visible mast attached to the robot's fixed
 
 The task plans around shared branch geometry, constrains the tool's approach corridor and includes the carried fruit in MoveIt's scene. Gazebo monitors robot and picked-fruit contact with protected branches and leaves. Contact, stale data, uncertain detection or a failed grasp stops the task. Completely hidden fruit is not inferred from simulator coordinates.
 
-The orchard explicitly uses the simulation suction tool. It does not silently change the original gripper or the sorting launch. Finger actuation remains a separate project milestone.
+The launch argument `gripper` selects the tool for the whole session. The previously validated suction setup is the default. Finger mode uses the original RG2 visual components on two force-driven slides. The same fruit grading and basket verification run in both modes. See [gripper mechanics and diagnostics](docs/GRIPPERS.md).
 
 ## Setup
 

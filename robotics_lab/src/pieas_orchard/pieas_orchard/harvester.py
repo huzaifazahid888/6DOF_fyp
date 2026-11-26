@@ -28,6 +28,8 @@ from scipy.spatial.transform import Rotation
 from shape_msgs.msg import SolidPrimitive
 from std_msgs.msg import Bool,String
 from pieas_sorting.kinematics import Kinematics,JOINTS,canonical_positions
+from .fingers import trellis_candidates
+from .dynamics import task_metrics
 from .world import load_config,boxes
 from .motion import StationaryWindow,rank_configurations
 from pieas_sorting.task_logic import DropVerifier
@@ -185,7 +187,10 @@ class Harvester(ToolSequence):
         chosen=None
         # IK only answers where the joints should end. Each candidate must also
         # pass MoveIt's collision check, including the carried object when held.
-        candidates=rank_configurations(list(self.kinematics.candidates(xyz,q)),q,
+        at_tree = label in ('APPROACH_FRUIT', 'DESCEND_TO_FRUIT', 'EXTRACT_FROM_FOLIAGE', 'LIFT_CLEAR')
+        solutions = (trellis_candidates(self.kinematics, xyz, q) if self.fingers and at_tree
+                     else self.kinematics.candidates(xyz,q))
+        candidates=rank_configurations(list(solutions),q,
             [i for i,name in enumerate(JOINTS) if name in self.kinematics.continuous])
         for solution in candidates:
             sample=copy.deepcopy(start)
@@ -224,6 +229,18 @@ class Harvester(ToolSequence):
         endpoint=self.predicted_end(plan,start)
         error=self.distance(self.xyz(self.forward(endpoint)),xyz)
         if error>self.c['motion']['endpoint_tolerance']:raise RuntimeError('Planned endpoint outside tolerance.')
+        # Evaluate the five independent orchard task coordinates along the planned path.
+        indices = [plan.joint_trajectory.joint_names.index(name) for name in JOINTS]
+        mass = self.c.get('fruit_mass_kg', .025) if self.expect_payload else 0.
+        metrics = []
+        for index, point in enumerate(plan.joint_trajectory.points):
+            metrics.append(task_metrics(self.kinematics.forward, [point.positions[i] for i in indices], mass))
+            if index % 16 == 0:
+                rclpy.spin_once(self, timeout_sec=0.)
+        sigma = min(item[0] for item in metrics)
+        load = np.max(np.abs([item[1] for item in metrics]), axis=0)
+        self.get_logger().info(f'{label}: minimum task singular value {sigma:.5g}, '
+                               f'peak static fruit compensation [N, Nm...]: {load.round(5).tolist()}')
         # Planning can take time; never execute if the machine stopped reporting.
         rclpy.spin_once(self,timeout_sec=0.05)
         if time.monotonic()-self.machine_wall>1.:raise RuntimeError('Stale machine state before execution.')
@@ -260,7 +277,7 @@ class Harvester(ToolSequence):
     def attach_scene(self,obj):
         # Keep this object's real dimensions in MoveIt during transport. Only the
         # suction link may touch it; other arm links remain collision checked.
-        attached=AttachedCollisionObject(link_name='rg2_link',object=copy.deepcopy(obj),touch_links=['rg2_link'])
+        attached=AttachedCollisionObject(link_name='rg2_link',object=copy.deepcopy(obj),touch_links=self.touch_links)
         # MoveIt attaches first and automatically removes the world object.
         # A second explicit world REMOVE in this same diff would fail.
         self.scene(attached=[attached])
@@ -308,6 +325,8 @@ class Harvester(ToolSequence):
         if self.machine['removed'] or self.machine['held']:raise RuntimeError('A fresh orchard launch is required.')
         response=self.service(GetParameters,'/robot_state_publisher/get_parameters',GetParameters.Request(names=['robot_description']))
         self.kinematics=Kinematics(response.values[0].string_value,self.c['motion']['rail_limit'])
+        self.fingers = self.machine.get('gripper') == 'finger'
+        self.touch_links = ['rg2_left', 'rg2_right'] if self.fingers else ['rg2_link']
         self.install_cell_scene()
         clearance=self.c['motion']['clearance_z']
         park=[.24,.02,clearance]
@@ -325,14 +344,17 @@ class Harvester(ToolSequence):
             if grade not in self.placed:raise RuntimeError('Unknown fruit grade.')
             if self.placed[grade]>=2:raise RuntimeError('Basket capacity reached.')
             self.get_logger().info('FRUIT: '+json.dumps(fruit))
-            pickup=list(fruit['xyz']);pickup[2]+=radius+.001
+            pickup=list(fruit['xyz'])
+            tcp_above_centre = 0. if self.fingers else radius+.001
+            pickup[2] += tcp_above_centre
             approach=[pickup[0],pickup[1],clearance]
             self.move(approach,'APPROACH_FRUIT')
-            self.allow_contact(obj.id,'rg2_link',True)
+            for link in self.touch_links:
+                self.allow_contact(obj.id,link,True)
             self.corridor=(pickup,approach)
             self.move(pickup,'DESCEND_TO_FRUIT')
             self.phase_to('DETACH_STEM_AND_GRIP');self.command('grip')
-            self.spin_until(lambda:self.machine['held'],3,'attachment acknowledgement')
+            self.spin_until(lambda:self.machine['held'],15 if self.fingers else 3,'attachment acknowledgement')
             self.expect_payload=True;self.attach_scene(obj)
             # Pull toward the open side before lifting the larger fruit past
             # the overhanging leaf. Both segments retain payload collision checks.
@@ -346,11 +368,15 @@ class Harvester(ToolSequence):
             bx+=(-.028 if self.placed[grade]==0 else .028)
             self.move([bx,by,clearance],'TRANSFER_TO_'+grade.upper())
             release=[bx,by,self.c['motion']['release_top_z']]
-            drop=release[2]-2*radius-self.c['bin_floor']
+            if self.fingers:
+                release[2] -= radius
+            drop=release[2]-tcp_above_centre-radius-self.c['bin_floor']
             if drop>self.c['motion']['max_drop_height']:raise RuntimeError('Release height exceeds configured drop bound.')
             self.move(release,'LOWER_TO_BASKET')
             self.command('release');self.expect_payload=False
-            centre=[bx,by,release[2]-radius]
+            if self.fingers:
+                self.spin_until(lambda: self.machine['jaws_open'], 15, 'open fingers before retracting')
+            centre=[bx,by,release[2]-tcp_above_centre]
             detached=AttachedCollisionObject(link_name='rg2_link')
             detached.object.id=obj.id;detached.object.operation=CollisionObject.REMOVE
             placed=self.collision(obj.id,centre,[radius],shape='sphere')
@@ -365,14 +391,15 @@ class Harvester(ToolSequence):
                 settled.extend(position);return True
             self.spin_until(in_bin,10,'fruit settled in selected basket')
             self.scene(objects=[self.collision(obj.id,settled,[radius],shape='sphere')])
-            self.allow_contact(obj.id,'rg2_link',False)
+            for link in self.touch_links:
+                self.allow_contact(obj.id,link,False)
             # Remove stale unpicked observations; the next scan recreates them.
             for other in objects[1:]:other.operation=CollisionObject.REMOVE
             self.scene(objects=objects[1:])
             self.harvested.append(np.array(fruit['xyz']));self.placed[grade]+=1
             self.records.append({'cycle':cycle+1,'grade':grade,'confidence':fruit['confidence'],
                 'visible_fraction':fruit['visible_fraction'],'fit_error_m':fruit['fit_error'],
-                'tree_contact':self.machine['tree_contact'],'outcome':'verified_in_basket'})
+                'tree_contact':self.machine['tree_contact'],'gripper':self.machine['gripper'],'outcome':'verified_in_basket'})
             self.write_log();self.move(park,'PARK_FOR_OBSERVATION')
         self.phase_to('COMPLETE')
 

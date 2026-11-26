@@ -20,7 +20,7 @@ from std_msgs.msg import String
 
 launch_log=Path('/tmp/pieas_orchard_launch.log');task_log=Path('/tmp/pieas_orchard_task.log')
 with launch_log.open('w') as output:
-    process=subprocess.Popen(['ros2','launch','pieas_orchard','orchard.launch.py','rviz:=false','gui:=false'],
+    process=subprocess.Popen(['ros2','launch','pieas_orchard','orchard.launch.py','rviz:=false','gui:=false','gripper:='+os.environ.get('ORCHARD_GRIPPER','suction')],
         stdout=output,stderr=subprocess.STDOUT,start_new_session=True)
     try:
         subprocess.run(['ros2','run','pieas_orchard','check_cell','--ros-args','-p','use_sim_time:=true','-p','timeout:=120.0'],check=True,timeout=135)
@@ -56,7 +56,7 @@ with launch_log.open('w') as output:
         files=list(Path('/tmp/pieas_orchard_batch').glob('batch_*.csv'));assert len(files)==1
         with files[0].open() as stream:rows=list(csv.DictReader(stream))
         assert len(rows)==3 and Counter(row['grade'] for row in rows)=={'ripe':1,'unripe':1,'damaged':1}
-        assert all(row['outcome']=='verified_in_basket' and row['tree_contact']=='False' for row in rows)
+        assert all(row['outcome']=='verified_in_basket' and row['tree_contact']=='False' and row['gripper']==os.environ.get('ORCHARD_GRIPPER','suction') for row in rows)
         print('PASS: rendered RGB-D/LiDAR, three grades, three basket placements, zero reported robot-tree contacts.',flush=True)
         print(files[0].read_text(),flush=True)
     finally:

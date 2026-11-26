@@ -9,7 +9,7 @@ import yaml
 import xml.etree.ElementTree as ET
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument,IncludeLaunchDescription,RegisterEventHandler,SetEnvironmentVariable
+from launch.actions import OpaqueFunction,DeclareLaunchArgument,IncludeLaunchDescription,RegisterEventHandler,SetEnvironmentVariable
 from launch.conditions import IfCondition
 from launch.event_handlers import OnShutdown
 from launch.launch_description_sources import PythonLaunchDescriptionSource
@@ -19,16 +19,22 @@ from pieas_orchard.world import load_config,build_world,robot_description
 
 
 def generate_launch_description():
+    return LaunchDescription([DeclareLaunchArgument("gripper", default_value="suction", choices=["suction", "finger"]),
+                              OpaqueFunction(function=build_launch)])
+
+
+def build_launch(context):
+    tool = LaunchConfiguration("gripper").perform(context)
     package=Path(get_package_share_directory('pieas_orchard'))
     description_package=Path(get_package_share_directory('pieas_arm_description'))
     moveit=Path(get_package_share_directory('pieas_arm_moveit_config'))
     config_path=package/'config/orchard.yaml';c=load_config(config_path)
     directory=Path(tempfile.mkdtemp(prefix='pieas_orchard_'))
-    (directory/'cell.sdf').write_text(build_world(c))
-    (directory/'suction.urdf').write_text(robot_description(description_package/'urdf/pieas_control.urdf.in',c))
+    (directory/'cell.sdf').write_text(build_world(c, tool))
+    (directory/'robot.urdf').write_text(robot_description(description_package/'urdf/pieas_control.urdf.in',c,tool,directory,package/'config/rg2_inertials.xml'))
     prepare=runpy.run_path(str(description_package/'launch/lab.launch.py'))['prepare_world']
     try:
-        description,world_path,generated=prepare(description_package,directory/'cell.sdf',directory/'suction.urdf')
+        description,world_path,generated=prepare(description_package,directory/'cell.sdf',directory/'robot.urdf')
     except Exception:
         shutil.rmtree(directory,ignore_errors=True);raise
     def clean(event,context):
@@ -37,6 +43,9 @@ def generate_launch_description():
     semantic=ET.fromstring((moveit/'config/pieas_arm.srdf').read_text())
     for sensor in ['orchard_camera','orchard_lidar']:
         ET.SubElement(semantic,'disable_collisions',link1='base_link',link2=sensor,reason='Adjacent')
+    if tool == 'finger':
+        for side in ('left', 'right'):
+            ET.SubElement(semantic, 'disable_collisions', link1='rg2_link', link2='rg2_'+side, reason='Adjacent')
     common={'use_sim_time':True,'robot_description':description,
             'robot_description_semantic':ET.tostring(semantic,encoding='unicode'),
             'robot_description_kinematics':cfg('kinematics.yaml'),
@@ -74,5 +83,5 @@ def generate_launch_description():
              Node(package='rviz2',executable='rviz2',arguments=['-d',str(directory/'orchard.rviz')],parameters=[common],condition=IfCondition(LaunchConfiguration('rviz'))),
              Node(package='pieas_orchard',executable='harvest',parameters=[params,{'execute':True}],output='screen',condition=IfCondition(LaunchConfiguration('start_harvest')))]
     for controller in ['joint_state_broadcaster','arm_controller']:
-        actions.append(Node(package='controller_manager',executable='spawner',arguments=[controller,'--controller-manager-timeout','120'],output='screen'))
-    return LaunchDescription(actions)
+        actions.append(Node(package='controller_manager',executable='spawner',arguments=[controller,'--controller-manager-timeout','120','--switch-timeout','60','--service-call-timeout','90'],output='screen'))
+    return actions
