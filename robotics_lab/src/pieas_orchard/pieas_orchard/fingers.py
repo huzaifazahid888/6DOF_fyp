@@ -37,6 +37,10 @@ def box(link, centre, size, name):
 
 def finger_model(source, directory, config, inertials):
     root = ET.parse(source).getroot()
+    # gz_ros2_control seeds the simulated encoder and the joint's physics pose.
+    # Swing the open jaws to the clear side of the rail before enabling motion.
+    initial = root.find("ros2_control/joint[@name='joint_2']/state_interface[@name='position']/param[@name='initial_value']")
+    initial.text = str(config['startup_yaw_rad'])
     palm = root.find("link[@name='rg2_link']")
     visual = copy.deepcopy(palm.find('visual'))
     paths = split_visual(Path(source).parents[1]/'meshes/rg2_visual.stl', directory)

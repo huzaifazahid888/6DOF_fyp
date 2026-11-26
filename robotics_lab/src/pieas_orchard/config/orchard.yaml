@@ -49,6 +49,7 @@ motion:
 
 # Effective parallel slides for the original finger visuals. Simulation assumptions.
 fingers:
+  startup_yaw_rad: 0.55
   half_open_m: 0.026
   force_limit_n: 3.0
   speed_m_s: 0.025
