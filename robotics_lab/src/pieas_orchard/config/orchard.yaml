@@ -1,5 +1,6 @@
 # Metres/radians. A scaled trellis workcell, not a full-size orchard robot.
 seed: 17
+fruit_mass_kg: 0.025
 fruit_radius: 0.016
 fruits:
   - {xyz: [0.36, -0.065, 0.145], appearance: ripe}

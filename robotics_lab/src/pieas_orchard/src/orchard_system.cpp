@@ -54,6 +54,35 @@ class OrchardSystem : public System, public ISystemConfigure, public ISystemPreU
     std::string ack, error;
     math::Pose3d offset{.00152937072616,-.0000956811660029,.195355912714,
                         3.14159265359,2.0650148258e-13,1.57046745796};
+    std::array<Entity,6> armJoints{};
+    void EnableWrenches(EntityComponentManager &ecm)
+    {
+        const Model model(ecm.EntityByComponents(components::Model(), components::Name("pieas_arm")));
+        for (size_t i=0; i<armJoints.size(); ++i)
+        {
+            if (armJoints[i]!=kNullEntity) continue;
+            armJoints[i]=model.JointByName(ecm,"joint_"+std::to_string(i+1));
+            if (armJoints[i]!=kNullEntity)
+                Joint(armJoints[i]).EnableTransmittedWrenchCheck(ecm);
+        }
+    }
+
+    // All six URDF joint axes are local +Z. Null denotes unavailable feedback.
+    void WriteJointLoads(std::ostream &out, EntityComponentManager &ecm)
+    {
+        out << "[";
+        for (size_t i=0; i<armJoints.size(); ++i)
+        {
+            if (i) out << ",";
+            const auto w=Joint(armJoints[i]).TransmittedWrench(ecm);
+            if (!w || w->empty()) { out << "null"; continue; }
+            const double value=i==0 ? w->front().force().z() : w->front().torque().z();
+            if (std::isfinite(value)) out << value;
+            else out << "null";
+        }
+        out << "]";
+    }
+
     struct Jaw
     {
         Entity joint{kNullEntity};
@@ -62,6 +91,7 @@ class OrchardSystem : public System, public ISystemConfigure, public ISystemPreU
     std::array<Jaw, 2> jaws;
     bool fingerMode{false}, closing{false};
     int target{-1};
+    bool jawsOpen{false};
     double forceLimit{3}, speed{.025}, gain{120}, halfOpen{.026};
     double contactTime{0}, lostTime{0};
 
@@ -108,11 +138,13 @@ class OrchardSystem : public System, public ISystemConfigure, public ISystemPreU
 
     void DriveJaws(EntityComponentManager &ecm, double dt)
     {
+        jawsOpen=true;
         for (auto &jaw:jaws)
         {
             Joint joint(jaw.joint);
             const auto q=joint.Position(ecm), v=joint.Velocity(ecm);
-            if (!q || !v || q->empty() || v->empty()) continue;
+            if (!q || !v || q->empty() || v->empty()) { jawsOpen=false; continue; }
+            jawsOpen = jawsOpen && q->front()<.001;
             const double goal=closing ? halfOpen-.0005 : 0.;
             const double desired=std::clamp(12*(goal-q->front()),-speed,speed);
             joint.SetForce(ecm,{std::clamp(gain*(desired-v->front()),-forceLimit,forceLimit)});
@@ -286,7 +318,7 @@ public:
         if (grip!=kNullEntity) ecm.RequestRemoveEntity(grip);
         for (auto &f:fruits) if(f.stem!=kNullEntity) ecm.RequestRemoveEntity(f.stem);
         fruits.assign(count,Fruit{});tool=branch=grip=kNullEntity;held=released=-1;
-        jaws={}; closing=false; target=-1; contactTime=lostTime=0;
+        armJoints={}; jaws={}; closing=false; target=-1; contactTime=lostTime=0;
         lastPublish=-1;resetFault=true;error="world_reset_restart_required";
         std::lock_guard<std::mutex> lock(mutex);commands.clear();contactEntities.clear();heartbeat={};
     }
@@ -294,6 +326,7 @@ public:
     {
         if (info.paused || !Resolve(ecm)) return;
         if (fingerMode && !ResolveJaws(ecm)) return;
+        EnableWrenches(ecm);
         CheckContacts(ecm);
         std::deque<std::string> pending;
         { std::lock_guard<std::mutex> lock(mutex);pending.swap(commands); }
@@ -308,6 +341,7 @@ public:
         lastPublish=now;
         std::ostringstream s;s<<std::setprecision(10)<<"{\"sim_time\":"<<now
             <<",\"gripper\":\"" << (fingerMode ? "finger" : "suction") << "\""
+            <<",\"jaws_open\":" << (jawsOpen ? "true" : "false")
             <<",\"running\":false,\"at_station\":true,\"held\":"<<(held>=0?"true":"false")
             <<",\"removed\":"<<std::count_if(fruits.begin(),fruits.end(),[](const Fruit &f){return f.picked;})
             <<",\"tree_contact\":"<<(Damaged()?"true":"false")
@@ -318,6 +352,8 @@ public:
             auto p=worldPose(fruits[released].link,ecm).Pos();s<<'['<<p.X()<<','<<p.Y()<<','<<p.Z()<<']';
         }
         else s<<"null";
+        s << ",\"joint_transmitted_z\":";
+        WriteJointLoads(s,ecm);
         s<<'}';msgs::StringMsg message;message.set_data(s.str());publisher.Publish(message);
     }
 };

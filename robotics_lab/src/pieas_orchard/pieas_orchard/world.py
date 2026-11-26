@@ -32,13 +32,14 @@ def boxes(c):
     return result
 
 
-def sphere(world,name,xyz,radius,colour):
+def sphere(world,name,xyz,radius,colour,mass=.025):
     # Reuse inertial/friction setup, then change cylinder to sphere.
     model=make_model(world,name,xyz,'cylinder',[radius,2*radius],colour,False)
     for geom in model.findall('./link/*/geometry'):
         geom.clear();text(ET.SubElement(geom,'sphere'),'radius',radius)
+    model.find('./link/inertial/mass').text=str(mass)
     inertia=model.find('./link/inertial/inertia')
-    for tag in ['ixx','iyy','izz']:inertia.find(tag).text=str(.4*.025*radius**2)
+    for tag in ['ixx','iyy','izz']:inertia.find(tag).text=str(.4*mass*radius**2)
     return model
 
 
@@ -96,7 +97,7 @@ def build_world(c, tool='suction'):
         m.find('pose').text=' '.join(map(str,xyz+[rng.uniform(-.6,.6),rng.uniform(-.6,.6),rng.uniform(-math.pi,math.pi)]))
     for i,f in enumerate(c['fruits']):
         colour=[.82,.055,.025] if f['appearance']!='unripe' else [.65,.82,.06]
-        m=sphere(world,f'apple_{i:03}',f['xyz'],c['fruit_radius'],colour)
+        m=sphere(world,f'apple_{i:03}',f['xyz'],c['fruit_radius'],colour,c.get('fruit_mass_kg', .025))
         link=m.find('link')
         if f['appearance']=='damaged':
             vis=ET.SubElement(link,'visual',name='surface_blemish')

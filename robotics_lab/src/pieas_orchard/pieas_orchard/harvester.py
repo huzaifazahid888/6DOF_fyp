@@ -225,6 +225,18 @@ class Harvester(ToolSequence):
         endpoint=self.predicted_end(plan,start)
         error=self.distance(self.xyz(self.forward(endpoint)),xyz)
         if error>self.c['motion']['endpoint_tolerance']:raise RuntimeError('Planned endpoint outside tolerance.')
+        # Evaluate the five independent orchard task coordinates along the planned path.
+        indices = [plan.joint_trajectory.joint_names.index(name) for name in JOINTS]
+        mass = self.c.get('fruit_mass_kg', .025) if self.expect_payload else 0.
+        metrics = []
+        for index, point in enumerate(plan.joint_trajectory.points):
+            metrics.append(task_metrics(self.kinematics.forward, [point.positions[i] for i in indices], mass))
+            if index % 16 == 0:
+                rclpy.spin_once(self, timeout_sec=0.)
+        sigma = min(item[0] for item in metrics)
+        load = np.max(np.abs([item[1] for item in metrics]), axis=0)
+        self.get_logger().info(f'{label}: minimum task singular value {sigma:.5g}, '
+                               f'peak static fruit compensation [N, Nm...]: {load.round(5).tolist()}')
         # Planning can take time; never execute if the machine stopped reporting.
         rclpy.spin_once(self,timeout_sec=0.05)
         if time.monotonic()-self.machine_wall>1.:raise RuntimeError('Stale machine state before execution.')
@@ -232,15 +244,6 @@ class Harvester(ToolSequence):
         delta=np.array(self.positions(current))-q
         delta[-1]=math.atan2(math.sin(delta[-1]),math.cos(delta[-1]))
         if np.any(np.abs(delta)>np.array([.002,.01,.01,.01,.01,.01])):raise RuntimeError('Robot moved during planning.')
-        # Evaluate the five independent orchard task coordinates along the planned path.
-        indices = [plan.joint_trajectory.joint_names.index(name) for name in JOINTS]
-        mass = self.c.get('fruit_mass_kg', .025) if self.expect_payload else 0.
-        metrics = [task_metrics(self.kinematics.forward, [pt.positions[i] for i in indices], mass)
-                   for pt in plan.joint_trajectory.points]
-        sigma = min(item[0] for item in metrics)
-        load = np.max(np.abs([item[1] for item in metrics]), axis=0)
-        self.get_logger().info(f'{label}: minimum task singular value {sigma:.5g}, '
-                               f'peak static fruit compensation [N, Nm...]: {load.round(5).tolist()}')
         self.execute_leg(plan)
         self.wait_for_settle()
         actual=self.measured()
@@ -367,6 +370,8 @@ class Harvester(ToolSequence):
             if drop>self.c['motion']['max_drop_height']:raise RuntimeError('Release height exceeds configured drop bound.')
             self.move(release,'LOWER_TO_BASKET')
             self.command('release');self.expect_payload=False
+            if self.fingers:
+                self.spin_until(lambda: self.machine['jaws_open'], 5, 'open fingers before retracting')
             centre=[bx,by,release[2]-tcp_above_centre]
             detached=AttachedCollisionObject(link_name='rg2_link')
             detached.object.id=obj.id;detached.object.operation=CollisionObject.REMOVE

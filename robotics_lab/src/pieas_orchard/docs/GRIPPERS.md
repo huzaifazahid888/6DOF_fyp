@@ -25,6 +25,8 @@ Gazebo integrates rigid-body gravity at 9.81 m/s², fruit inertia, contact and f
 
 For each trajectory, dynamics.py differentiates the active tool FK at the planned joint samples. The orchard task constrains XYZ and the direction of the tool axis, leaving wrist yaw free. The scaled Jacobian has five independent task directions. Translational output and rail input are normalized with a 0.20 m reference length. A fifth singular value approaching zero indicates loss of authority in a required task direction. The logged minimum is a diagnostic across the returned points. The existing IK, scene collision and joint-limit checks still govern execution.
 
+While the arm runs, `ros2 topic echo /orchard/state --field data` includes `joint_transmitted_z` at the machine reporting rate. These six readings project Gazebo's simulated joint wrench onto each original local Z axis. The slide uses force in N and the rotary axes use torque in Nm. A null reading indicates missing feedback. These are mechanical joint loads and may include gravity, contact and acceleration; converting them into motor shaft torque or current requires transmission and motor data.
+
 The second diagnostic estimates the static effort needed to support the fruit at the TCP using the vertical row of the translational Jacobian and the fruit weight. It reports rail force followed by five torques. It excludes arm self-weight, transmission losses and acceleration. It is a model prediction, not measured motor torque. The first six-axis arm controller still uses position commands.
 
 ## Validation
